@@ -10,6 +10,40 @@ static double now(void) {
     return (mach_continuous_time()-epoch)*(1e-9*units.numer/units.denom);
 }
 
+enum { CITY=20, REFRESH, OFF, EFFECTS, THEMES=30, PREVIEWS=40 };
+static int get_json(const char *host,const char *path,char *body) {
+    NSString *url=[NSString stringWithFormat:@"https://%s%s",host,path];
+    NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]
+        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:12];
+    [request setValue:@"UmiClock/1.1" forHTTPHeaderField:@"User-Agent"];
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    __block NSData *result=nil;
+    NSURLSessionDataTask *task=[NSURLSession.sharedSession dataTaskWithRequest:request
+        completionHandler:^(NSData *data,NSURLResponse *response,NSError *error) {
+            if(!error && [(NSHTTPURLResponse *)response statusCode]==200) result=data;
+            dispatch_semaphore_signal(done);
+        }];
+    [task resume];
+    if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC))) {
+        [task cancel]; return 0;
+    }
+    if(!result.length || result.length>=RESPONSE_SIZE) return 0;
+    memcpy(body,result.bytes,result.length);
+    body[result.length]=0;
+    return 1;
+}
+static void poll_weather(void) {
+    Forecast job;
+    if(!weather_start(&scene.weather,now(),&job)) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        Forecast result=job;
+        weather_fetch(&result,get_json);
+        dispatch_async(dispatch_get_main_queue(),^{
+            weather_accept(&scene.weather,now(),&result);
+        });
+    });
+}
+
 @interface Station : NSWindow
 @end
 @implementation Station
@@ -84,6 +118,26 @@ static double now(void) {
     interact(&scene,now(),p.x*scene.w/NSWidth(self.bounds),
              scene.h-p.y*scene.h/NSHeight(self.bounds));
 }
+- (void)editCity {
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=@"当地天气";
+    alert.informativeText=@"输入城市名或纬度,经度。将向 Open-Meteo 查询该地点的天气，每 15 分钟更新。";
+    NSTextField *input=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,280,26)];
+    input.placeholderString=@"杭州 或 30.29,120.16";
+    input.stringValue=@(scene.weather.location.place);
+    alert.accessoryView=input;
+    [alert addButtonWithTitle:@"确定"];
+    [alert addButtonWithTitle:@"取消"];
+    alert.window.initialFirstResponder=input;
+    alert.window.level=self.window.level+1;
+    if([alert runModal]==NSAlertFirstButtonReturn) {
+        if([input.stringValue lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>=PLACE_SIZE) {
+            NSBeep(); return;
+        }
+        weather_set(&scene.weather,input.stringValue.UTF8String);
+        scene.previewUntil=0;
+    }
+}
 - (void)choose:(NSMenuItem *)item {
     switch (item.tag) {
         case 0: [self place:self.window.screen full:!self.full]; break;
@@ -94,16 +148,61 @@ static double now(void) {
         case 5: scene.dim=76; break;
         case 6: scene.dim=155; break;
         case 7: [NSApp terminate:nil]; break;
-        default: [self place:item.representedObject full:YES];
+        case 8: [self place:item.representedObject full:YES]; break;
+        case CITY: [self editCity]; break;
+        case REFRESH: scene.weather.next=0; scene.previewUntil=0; break;
+        case OFF: weather_set(&scene.weather,""); scene.previewUntil=0; break;
+        case EFFECTS: scene.effectsOff^=1; scene.previewUntil=0; break;
+        default:
+            if(item.tag>=PREVIEWS) {
+                scene.preview=(enum SkyKind)(item.tag-PREVIEWS);
+                scene.previewUntil=scene.preview?now()+30:0;
+            } else scene.theme=(enum Theme)(item.tag-THEMES);
     }
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    [prefs setInteger:scene.theme forKey:@"Theme"];
+    [prefs setBool:scene.effectsOff forKey:@"EffectsOff"];
+    [prefs setObject:@(scene.weather.location.place) forKey:@"WeatherCity"];
+    poll_weather();
+    [self setNeedsDisplay:YES];
+}
+- (void)sceneMenus:(NSMenu *)menu {
+    NSMenu *themes=[NSMenu new],*weather=[NSMenu new],*demo=[NSMenu new];
+    NSMenuItem *(^add)(NSMenu *,NSString *,NSInteger)=^NSMenuItem *(NSMenu *parent,NSString *title,NSInteger tag) {
+        NSMenuItem *item=[parent addItemWithTitle:title action:tag?@selector(choose:):NULL keyEquivalent:@""];
+        item.target=self; item.tag=tag;
+        return item;
+    };
+    add(menu,@"画面主题",0).submenu=themes;
+    for(int i=0;i<THEME_COUNT;i++)
+        add(themes,@(theme_names[i]),THEMES+i).state=scene.theme==(enum Theme)i;
+    add(menu,@"当地天气",0).submenu=weather;
+    char status[STATUS_SIZE];
+    weather_status(&scene.weather,status);
+    add(weather,@(status),0);
+    add(weather,@"设置城市…",CITY);
+    if(scene.weather.location.place[0]) {
+        add(weather,@"立即刷新",scene.weather.busy?0:REFRESH);
+        add(weather,@"关闭天气并清除城市",OFF);
+    }
+    [weather addItem:NSMenuItem.separatorItem];
+    add(weather,@"天气联动画面",EFFECTS).state=!scene.effectsOff;
+    add(weather,@"天气预览（30 秒）",0).submenu=demo;
+    add(demo,@"结束预览",PREVIEWS);
+    for(int i=CLEAR;i<SKY_COUNT;i++) add(demo,@(sky_names[i]),PREVIEWS+i);
+    add(weather,@"天气数据：Open-Meteo",0);
 }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
+    return [self stationMenu];
+}
+- (NSMenu *)stationMenu {
     NSMenu *menu=[NSMenu new];
     NSArray *labels=@[self.full?@"返回小窗（双击）":@"铺满当前屏幕（双击）",
         scene.finish>now()?@"取消专注":@"专注 25 分钟（空格）",
         @"显示秒数",@"场景动画",@"明亮",@"柔和",@"夜灯",@"退出星海小站"];
     for(int i=0;i<8;i++) {
         if(i==1 || i==4 || i==7) [menu addItem:NSMenuItem.separatorItem];
+        if(i==1) [self sceneMenus:menu];
         NSMenuItem *item=[menu addItemWithTitle:labels[i] action:@selector(choose:) keyEquivalent:@""];
         item.target=self; item.tag=i;
         item.state=(i==2&&scene.seconds)||(i==3&&!scene.still)||(i==4&&!scene.dim)||
@@ -124,6 +223,10 @@ static double now(void) {
 @implementation App
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     scene.seconds=1;
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    scene.theme=(unsigned)[prefs integerForKey:@"Theme"]%THEME_COUNT;
+    scene.effectsOff=[prefs boolForKey:@"EffectsOff"];
+    weather_set(&scene.weather,[prefs stringForKey:@"WeatherCity"].UTF8String?:"");
     Station *w=[[Station alloc] initWithContentRect:NSMakeRect(0,0,960,240)
         styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     self.window=w;
@@ -139,6 +242,19 @@ static double now(void) {
     [view place:target full:target!=nil];
     [w makeFirstResponder:view];
     if([NSProcessInfo.processInfo.arguments containsObject:@"--test"]) {
+        NSString *city=[prefs stringForKey:@"TestCity"];
+        if(city) {
+            weather_set(&scene.weather,city.UTF8String);
+            Forecast job;
+            if(!weather_start(&scene.weather,now(),&job)) exit(2);
+            weather_fetch(&job,get_json);
+            weather_accept(&scene.weather,now(),&job);
+            char status[STATUS_SIZE];
+            weather_status(&scene.weather,status);
+            puts(status);
+            if(!scene.weather.current.sky) exit(3);
+        }
+        if(![view stationMenu].numberOfItems) exit(4);
         [view display];
         NSBitmapImageRep *bmp=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
         [view cacheDisplayInRect:view.bounds toBitmapImageRep:bmp];
@@ -152,6 +268,7 @@ static double now(void) {
         (void)timer;
         static double last=-1;
         double t=now();
+        poll_weather();
         if((w.occlusionState&NSWindowOcclusionStateVisible) && t-last>=cadence(&scene,t)*.0009) {
             [view setNeedsDisplay:YES]; last=t;
         }

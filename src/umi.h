@@ -2,11 +2,19 @@
 #define UMI_H
 #include <stdint.h>
 #include <time.h>
+#include "weather.h"
 
 enum { SHORT_EDGE = 240, LONG_EDGE = 1536, FOCUS_SECONDS = 25 * 60 };
+enum Theme { BLUE, SUNSET, AURORA, BLOSSOM, AUTOMATIC, THEME_COUNT };
+extern const char *const theme_names[THEME_COUNT];
 typedef struct {
     int w, h, seconds, still, dim;
     double heart, arrival, finish;
+    enum Theme theme;
+    Weather weather;
+    int effectsOff;
+    enum SkyKind preview;
+    double previewUntil;
     int catX, catY;
     uint32_t pixels[SHORT_EDGE * LONG_EDGE];
 } Scene;

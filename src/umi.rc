@@ -1,9 +1,20 @@
 #pragma code_page(65001)
 101 ICON "build/umi.ico"
 1 24 "src/umi.manifest"
+201 DIALOGEX 0, 0, 254, 103
+STYLE 0x80C808C0
+CAPTION "当地天气 · 星海小站"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT "城市名或纬度,经度（例如 杭州 或 30.29,120.16）", 203, 10, 10, 234, 12
+    EDITTEXT 202, 10, 25, 234, 16, 0x0080
+    LTEXT "将向 Open-Meteo 查询该地点的天气，每 15 分钟更新。", 204, 10, 49, 234, 22
+    DEFPUSHBUTTON "确定", 1, 134, 78, 52, 16
+    PUSHBUTTON "取消", 2, 192, 78, 52, 16
+END
 1 VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 1,1,0,0
+ PRODUCTVERSION 1,1,0,0
  FILEOS 0x40004
  FILETYPE 1
 BEGIN
@@ -14,8 +25,8 @@ BEGIN
     VALUE "FileDescription", "星海小站 · 像素时钟"
     VALUE "ProductName", "星海小站 · Umi Clock"
     VALUE "OriginalFilename", "UmiClock.exe"
-    VALUE "FileVersion", "1.0.0"
-    VALUE "ProductVersion", "1.0.0"
+    VALUE "FileVersion", "1.1.0"
+    VALUE "ProductVersion", "1.1.0"
   END
  END
  BLOCK "VarFileInfo"

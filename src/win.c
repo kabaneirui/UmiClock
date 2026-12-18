@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
+#include <winhttp.h>
 #include <stdio.h>
 #include "umi.h"
 
@@ -15,9 +16,85 @@ static POINT origin;
 static RECT start;
 static ULONGLONG startTime;
 static WCHAR selected[CCHDEVICENAME];
-enum { FULL=1,FOCUS,SECONDS,ANIMATION,BRIGHT,DUSK,NIGHT,MINIMIZE,QUIT,DISPLAY=100 };
+enum { FULL=1,FOCUS,SECONDS,ANIMATION,BRIGHT,DUSK,NIGHT,MINIMIZE,QUIT,
+       CITY,REFRESH,OFF,EFFECTS,THEMES=20,PREVIEWS=30,DISPLAY=100,WEATHER_DONE=WM_APP+1 };
 
 static double seconds(void) { return (GetTickCount64()-startTime)/1000.; }
+static void wide(const char *str,WCHAR *dest,int size) {
+    if(!MultiByteToWideChar(CP_UTF8,0,str,-1,dest,size)) dest[0]=0;
+}
+static void change_city(const WCHAR *name) {
+    char city[PLACE_SIZE]={0};
+    if(!WideCharToMultiByte(CP_UTF8,0,name,-1,city,sizeof(city),NULL,NULL)) return;
+    weather_set(&scene.weather,city);
+    scene.previewUntil=0;
+}
+static int get_json(const char *host,const char *path,char *body) {
+    WCHAR server[64],url[800];
+    wide(host,server,64); wide(path,url,800);
+    HINTERNET session=WinHttpOpen(L"UmiClock/1.1",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                 WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+    if(!session) return 0;
+    WinHttpSetTimeouts(session,5000,6000,6000,10000);
+    HINTERNET conn=WinHttpConnect(session,server,INTERNET_DEFAULT_HTTPS_PORT,0);
+    HINTERNET req=conn?WinHttpOpenRequest(conn,L"GET",url,NULL,WINHTTP_NO_REFERER,
+                                          WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE):NULL;
+    DWORD status=0,len=sizeof(status),total=0,n;
+    int ok=0;
+    if(req && WinHttpSendRequest(req,WINHTTP_NO_ADDITIONAL_HEADERS,0,NULL,0,0,0)
+       && WinHttpReceiveResponse(req,NULL)
+       && WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
+                              NULL,&status,&len,NULL) && status==200) {
+        while(total<RESPONSE_SIZE-1 && WinHttpReadData(req,body+total,RESPONSE_SIZE-1-total,&n)) {
+            if(!n) { body[total]=0; ok=1; break; }
+            total+=n;
+        }
+    }
+    if(req) WinHttpCloseHandle(req);
+    if(conn) WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(session);
+    return ok;
+}
+typedef struct { HWND win; Forecast job; } Request;
+static DWORD WINAPI fetch_thread(void *data) {
+    Request *request=data;
+    weather_fetch(&request->job,get_json);
+    if(!PostMessageW(request->win,WEATHER_DONE,0,(LPARAM)request)) free(request);
+    return 0;
+}
+static void poll_weather(HWND win) {
+    Forecast job;
+    if(!weather_start(&scene.weather,seconds(),&job)) return;
+    Request *request=malloc(sizeof(*request));
+    if(request) {
+        *request=(Request){win,job};
+        HANDLE thread=CreateThread(NULL,0,fetch_thread,request,0,NULL);
+        if(thread) { CloseHandle(thread); return; }
+        free(request);
+    }
+    weather_accept(&scene.weather,seconds(),&job);
+}
+static INT_PTR CALLBACK city_dialog(HWND dlg,UINT msg,WPARAM wp,LPARAM lp) {
+    (void)lp;
+    WCHAR text[PLACE_SIZE];
+    if(msg==WM_INITDIALOG) {
+        wide(scene.weather.location.place,text,PLACE_SIZE);
+        SendDlgItemMessageW(dlg,202,EM_SETLIMITTEXT,60,0);
+        SetDlgItemTextW(dlg,202,text);
+        return TRUE;
+    }
+    if(msg==WM_COMMAND && LOWORD(wp)==IDOK) {
+        GetDlgItemTextW(dlg,202,text,PLACE_SIZE);
+        change_city(text);
+        EndDialog(dlg,IDOK);
+        return TRUE;
+    }
+    if(msg==WM_CLOSE || (msg==WM_COMMAND && LOWORD(wp)==IDCANCEL)) {
+        EndDialog(dlg,IDCANCEL);
+        return TRUE;
+    }
+    return FALSE;
+}
 static void load(void) {
     DWORD options=1, len=sizeof(options);
     RegGetValueW(HKEY_CURRENT_USER,prefs,L"Display",RRF_RT_REG_SZ,NULL,selected,
@@ -25,9 +102,18 @@ static void load(void) {
     RegGetValueW(HKEY_CURRENT_USER,prefs,L"Options",RRF_RT_REG_DWORD,NULL,&options,&len);
     scene.seconds=options&1; scene.still=!!(options&2);
     scene.dim=(options&8)?155:(options&4)?76:0;
+    scene.theme=((options>>4)&7)%THEME_COUNT;
+    scene.effectsOff=!!(options&128);
+    WCHAR city[PLACE_SIZE]={0};
+    if(RegGetValueW(HKEY_CURRENT_USER,prefs,L"WeatherCity",RRF_RT_REG_SZ,NULL,city,
+                    &(DWORD){sizeof(city)})==ERROR_SUCCESS) change_city(city);
 }
 static void save(void) {
     DWORD options=scene.seconds|scene.still*2|(scene.dim==155?8:scene.dim?4:0);
+    options|=(scene.theme<<4)|(scene.effectsOff<<7);
+    WCHAR city[PLACE_SIZE];
+    wide(scene.weather.location.place,city,PLACE_SIZE);
+    RegSetKeyValueW(HKEY_CURRENT_USER,prefs,L"WeatherCity",REG_SZ,city,(lstrlenW(city)+1)*sizeof(WCHAR));
     RegSetKeyValueW(HKEY_CURRENT_USER,prefs,L"Options",REG_DWORD,&options,sizeof(options));
     RegSetKeyValueW(HKEY_CURRENT_USER,prefs,L"Display",REG_SZ,selected,
                     (lstrlenW(selected)+1)*sizeof(WCHAR));
@@ -78,17 +164,58 @@ static void command(HWND win,int id) {
         case FOCUS: focus(&scene,seconds()); break;
         case SECONDS: scene.seconds^=1; break;
         case ANIMATION: scene.still^=1; break;
+        case CITY:
+            DialogBoxParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(201),win,city_dialog,0);
+            break;
+        case REFRESH: scene.weather.next=0; scene.previewUntil=0; break;
+        case OFF: change_city(L""); break;
+        case EFFECTS: scene.effectsOff^=1; scene.previewUntil=0; break;
         case BRIGHT: case DUSK: case NIGHT:
             scene.dim=id==NIGHT?155:id==DUSK?76:0; break;
         case MINIMIZE: ShowWindow(win,SW_MINIMIZE); return;
         case QUIT: DestroyWindow(win); return;
         default:
+            if(id>=THEMES && id<THEMES+THEME_COUNT) { scene.theme=id-THEMES; break; }
+            if(id>=PREVIEWS && id<PREVIEWS+SKY_COUNT) {
+                scene.preview=id-PREVIEWS;
+                scene.previewUntil=scene.preview?seconds()+30:0;
+                break;
+            }
             if(id<DISPLAY || id>=DISPLAY+count) return;
             lstrcpynW(selected,screens[id-DISPLAY].szDevice,CCHDEVICENAME);
             place(win,1,id-DISPLAY);
     }
     save();
+    poll_weather(win);
     InvalidateRect(win,NULL,FALSE);
+}
+static void scene_menus(HMENU menu) {
+    HMENU themes=CreatePopupMenu(),weather=CreatePopupMenu(),preview=CreatePopupMenu();
+    WCHAR label[STATUS_SIZE];
+    for(int i=0;i<THEME_COUNT;i++) {
+        wide(theme_names[i],label,STATUS_SIZE);
+        AppendMenuW(themes,scene.theme==(enum Theme)i?MF_CHECKED:0,THEMES+i,label);
+    }
+    AppendMenuW(menu,MF_POPUP,(UINT_PTR)themes,L"画面主题");
+    char status[STATUS_SIZE];
+    weather_status(&scene.weather,status);
+    wide(status,label,STATUS_SIZE);
+    AppendMenuW(weather,MF_GRAYED,0,label);
+    AppendMenuW(weather,0,CITY,L"设置城市…");
+    if(scene.weather.location.place[0]) {
+        AppendMenuW(weather,scene.weather.busy?MF_GRAYED:0,REFRESH,L"立即刷新");
+        AppendMenuW(weather,0,OFF,L"关闭天气并清除城市");
+    }
+    AppendMenuW(weather,MF_SEPARATOR,0,NULL);
+    AppendMenuW(weather,scene.effectsOff?0:MF_CHECKED,EFFECTS,L"天气联动画面");
+    AppendMenuW(preview,0,PREVIEWS,L"结束预览");
+    for(int i=CLEAR;i<SKY_COUNT;i++) {
+        wide(sky_names[i],label,STATUS_SIZE);
+        AppendMenuW(preview,0,PREVIEWS+i,label);
+    }
+    AppendMenuW(weather,MF_POPUP,(UINT_PTR)preview,L"天气预览（30 秒）");
+    AppendMenuW(weather,MF_GRAYED,0,L"天气数据：Open-Meteo");
+    AppendMenuW(menu,MF_POPUP,(UINT_PTR)weather,L"当地天气");
 }
 static void menu(HWND win,POINT p) {
     scan();
@@ -109,6 +236,7 @@ static void menu(HWND win,POINT p) {
     AppendMenuW(m,0,FULL,full?L"返回小窗\t双击 / F11":L"铺满当前屏幕\t双击 / F11");
     AppendMenuW(m,MF_POPUP,(UINT_PTR)displays,L"全屏显示到");
     AppendMenuW(m,MF_SEPARATOR,0,NULL);
+    scene_menus(m);
     AppendMenuW(m,0,FOCUS,scene.finish>seconds()?L"取消专注\t空格":L"专注 25 分钟\t空格");
     AppendMenuW(m,scene.seconds?MF_CHECKED:0,SECONDS,L"显示秒数");
     AppendMenuW(m,!scene.still?MF_CHECKED:0,ANIMATION,L"场景动画");
@@ -144,7 +272,15 @@ static LRESULT CALLBACK events(HWND win,UINT msg,WPARAM key,LPARAM pos) {
     switch(msg) {
         case WM_PAINT: paint(win); return 0;
         case WM_ERASEBKGND: return 1;
+        case WEATHER_DONE: {
+            Request *request=(Request *)pos;
+            weather_accept(&scene.weather,seconds(),&request->job);
+            free(request);
+            InvalidateRect(win,NULL,FALSE);
+            return 0;
+        }
         case WM_TIMER:
+            poll_weather(win);
             if(!IsIconic(win)) InvalidateRect(win,NULL,FALSE);
             SetTimer(win,1,IsIconic(win)?500:cadence(&scene,seconds()),NULL);
             return 0;

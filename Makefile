@@ -2,7 +2,8 @@ ZIG ?= zig
 APP := 星海小站.app
 CONTENTS := $(APP)/Contents
 FLAGS := -Ibuild -O2 -Wall -Wextra
-ENGINE := src/umi.c src/umi.h build/panorama.h
+CORE := src/umi.c src/weather.c
+ENGINE := $(CORE) src/umi.h src/weather.h build/panorama.h
 
 .PHONY: all mac test
 all: UmiClock.exe mac
@@ -14,17 +15,17 @@ build/umi.res: src/umi.rc src/umi.manifest build/panorama.h
 	$(ZIG) rc /fo build/umi.res src/umi.rc
 
 UmiClock.exe: $(ENGINE) src/win.c build/umi.res
-	$(ZIG) cc -target x86_64-windows-gnu -std=c11 $(FLAGS) -s src/umi.c src/win.c build/umi.res \
-	  -o $@ -Wl,--subsystem,windows -luser32 -lgdi32 -ladvapi32
+	$(ZIG) cc -target x86_64-windows-gnu -std=c11 $(FLAGS) -s $(CORE) src/win.c build/umi.res \
+	  -o $@ -Wl,--subsystem,windows -luser32 -lgdi32 -ladvapi32 -lwinhttp
 
 mac: $(ENGINE) src/mac.m src/Info.plist
 	mkdir -p "$(CONTENTS)/MacOS" "$(CONTENTS)/Resources"
 	cp src/Info.plist "$(CONTENTS)"
 	cp build/umi.icns "$(CONTENTS)/Resources"
 	clang -arch arm64 -arch x86_64 -mmacosx-version-min=12 $(FLAGS) -fobjc-arc \
-	  src/umi.c src/mac.m -framework Cocoa -o "$(CONTENTS)/MacOS/UmiClock"
+	  $(CORE) src/mac.m -framework Cocoa -o "$(CONTENTS)/MacOS/UmiClock"
 	codesign --force --sign - "$(APP)"
 
 test: $(ENGINE) src/preview.c
-	clang -g -O1 -fsanitize=address,undefined -Ibuild src/umi.c src/preview.c -o build/test
+	clang -g -O1 -fsanitize=address,undefined -Ibuild $(CORE) src/preview.c -o build/test
 	build/test
