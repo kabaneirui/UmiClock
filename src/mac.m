@@ -15,7 +15,7 @@ static int get_json(const char *host,const char *path,char *body) {
     NSString *url=[NSString stringWithFormat:@"https://%s%s",host,path];
     NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]
         cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:12];
-    [request setValue:@"UmiClock/1.1" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"UmiClock/1.2" forHTTPHeaderField:@"User-Agent"];
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block NSData *result=nil;
     NSURLSessionDataTask *task=[NSURLSession.sharedSession dataTaskWithRequest:request

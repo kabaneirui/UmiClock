@@ -33,7 +33,7 @@ static void change_city(const WCHAR *name) {
 static int get_json(const char *host,const char *path,char *body) {
     WCHAR server[64],url[800];
     wide(host,server,64); wide(path,url,800);
-    HINTERNET session=WinHttpOpen(L"UmiClock/1.1",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HINTERNET session=WinHttpOpen(L"UmiClock/1.2",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                  WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
     if(!session) return 0;
     WinHttpSetTimeouts(session,5000,6000,6000,10000);
