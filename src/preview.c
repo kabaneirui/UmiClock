@@ -1,4 +1,5 @@
 #include "umi.h"
+#include "rtss.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <assert.h>
@@ -55,12 +56,41 @@ static void check_weather(void) {
     weather_set(&w,"");
     assert(!weather_start(&w,99999,&job) && !w.current.sky);
 }
+static void check_rtss(void) {
+    uint32_t view[168]={0x52545353,0x00020016,320,32,2};
+    uint32_t *other=view+8,*game=view+88;
+    RtssTracker tracker={0};
+    other[0]=11; other[67]=800; other[68]=1800; other[69]=30;
+    game[0]=22; game[67]=800; game[68]=1800; game[69]=144;
+    assert(rtss_fps(&tracker,view,sizeof(view),22,0)==-1);
+    game[67]=1800; game[68]=2800;
+    assert(rtss_fps(&tracker,view,sizeof(view),22,1000)==144);
+    assert(rtss_fps(&tracker,view,sizeof(view),22,2000)==144);
+    assert(rtss_fps(&tracker,view,sizeof(view),22,4001)==-1);
+    assert(rtss_fps(&tracker,view,sizeof(view),11,5000)==-1);
+    other[67]=1800; other[68]=2800;
+    assert(rtss_fps(&tracker,view,sizeof(view),11,6000)==30);
+    assert(rtss_fps(&tracker,view,sizeof(view),23,7000)==-1);
+    assert(rtss_fps(&tracker,view,sizeof(view),22,8000)==-1);
+    game[67]=UINT32_MAX-499; game[68]=500; game[69]=165;
+    assert(rtss_fps(&tracker,view,sizeof(view),22,9000)==165);
+    assert(rtss_fps(&tracker,view,sizeof(view)-1,22,10000)==-1 && !tracker.pid);
+    game[67]=500;
+    assert(rtss_fps(&tracker,view,sizeof(view),22,11000)==-1 && !tracker.pid);
+    view[2]=319;
+    assert(rtss_fps(&tracker,view,sizeof(view),11,12000)==-1 && !tracker.pid);
+    view[2]=320; view[3]=UINT32_MAX-3;
+    assert(rtss_fps(&tracker,view,sizeof(view),11,13000)==-1 && !tracker.pid);
+    view[3]=32; view[0]=0xdead;
+    assert(rtss_fps(&tracker,view,sizeof(view),11,14000)==-1 && !tracker.pid);
+}
 int main(int argc,char **argv) {
     struct tm fixed={.tm_year=126,.tm_mon=11,.tm_mday=18,.tm_wday=5,
                      .tm_hour=21,.tm_min=36,.tm_sec=8};
     s.seconds=1;
     if(argc==1) {
         check_weather();
+        check_rtss();
         viewport(&s,960,240);
         render(&s,&fixed,1);
         static uint32_t baseline[960*240];
@@ -73,12 +103,23 @@ int main(int argc,char **argv) {
         s.preview=UNKNOWN;
         render(&s,&fixed,32);
         assert(!memcmp(baseline,s.pixels,sizeof(baseline)));
+        s.performance=(Performance){144,36,99};
+        render(&s,&fixed,32);
+        assert(!memcmp(baseline,s.pixels,sizeof(baseline)));
+        s.showPerformance=1;
+        render(&s,&fixed,32);
+        assert(memcmp(baseline,s.pixels,sizeof(baseline)));
+        memcpy(baseline,s.pixels,sizeof(baseline));
+        s.performance=(Performance){-1,-1,-1};
+        render(&s,&fixed,32);
+        assert(memcmp(baseline,s.pixels,sizeof(baseline)));
         for(int i=1;i<2100;i+=3) for(int j=0;j<2;j++) {
             viewport(&s,j?240:i,j?i:240);
             assert(s.w*s.h<=LONG_EDGE*SHORT_EDGE);
             fixed.tm_hour=i%24; fixed.tm_min=i%60;
             fixed.tm_sec=(i*7)%60; fixed.tm_wday=i%7;
             s.theme=i%THEME_COUNT;
+            s.performance=(Performance){i%2?165:-1,i%101,(i*9)%101};
             s.weather.current=(Conditions){i%SKY_COUNT,i%80-40,i%2,1};
             render(&s,&fixed,i*.09);
             interact(&s,i*.09,s.catX,s.catY);

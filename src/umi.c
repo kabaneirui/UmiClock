@@ -359,7 +359,7 @@ static void colon(Scene *s,int x,int y,int size) {
     }
 }
 static const char *days[7]={"SUN","MON","TUE","WED","THU","FRI","SAT"};
-static const char chars[]="0123456789.ABDEFHIKMNORSTUWY:-C*";
+static const char chars[]="0123456789.ABDEFHIKMNORSTUWY:-C*GP%";
 static const unsigned char tiny[][7]={
  {14,17,17,17,17,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},
  {30,1,1,14,1,1,30},{2,6,10,18,31,2,2},{31,16,16,30,1,1,30},
@@ -371,7 +371,8 @@ static const unsigned char tiny[][7]={
  {14,17,17,17,17,17,14},{30,17,17,30,20,18,17},{15,16,16,14,1,1,30},
  {31,4,4,4,4,4,4},{17,17,17,17,17,17,14},{17,17,17,21,21,21,10},
  {17,17,10,4,4,4,4},{0,4,4,0,4,4,0},{0,0,0,31,0,0,0},
- {15,16,16,16,16,16,15},{14,10,14,0,0,0,0}
+ {15,16,16,16,16,16,15},{14,10,14,0,0,0,0},{14,17,16,23,17,17,15},
+ {30,17,17,30,16,16,16},{25,26,2,4,8,11,19}
 };
 static void label(Scene *s,int x,int y,int z,const char *str,Color c) {
     for(;*str;str++,x+=7*z) {
@@ -464,7 +465,7 @@ static void calendar(Scene *s,const struct tm *d,double t,int cx,int y,int size)
         label(s,x+81*size,y,size,days[d->tm_wday],GOLD);
     }
 }
-static void clockface(Scene *s,const struct tm *d,double now) {
+static int clockface(Scene *s,const struct tm *d,double now) {
     int w=s->w,h=s->h;
     if(h<=w || h<420) {
         int vertical=h>w;
@@ -484,7 +485,9 @@ static void clockface(Scene *s,const struct tm *d,double now) {
         pair(s,x+34*size,y,d->tm_min,size,CREAM);
         if(sw) pair(s,x+60*size+4*sw,y+18*(size-sw),d->tm_sec,sw,GOLD);
         int small=vertical?2:min2(3,max2(1,(size+1)/2));
-        calendar(s,d,now,cx,y+18*size+min2(24,5*size+6),small);
+        int calendarY=y+18*size+min2(24,5*size+6);
+        calendar(s,d,now,cx,calendarY,small);
+        return calendarY+12*small;
     } else {
         int z=min2(7,(h-262)/46);
         int top=max2(14,(h-240-42*z-34)/2);
@@ -498,7 +501,33 @@ static void clockface(Scene *s,const struct tm *d,double now) {
             snprintf(seconds,sizeof(seconds),"%02d",d->tm_sec);
             label(s,108,line-7,2,seconds,GOLD);
         } else sparkle(s,120,line,5,GOLD);
-        calendar(s,d,now,120,top+41*z+max2(15,z*4),2);
+        int calendarY=top+41*z+max2(15,z*4);
+        calendar(s,d,now,120,calendarY,2);
+        return calendarY+24;
+    }
+}
+static void performance_display(Scene *s,int clockBottom,enum Theme theme) {
+    enum { WIDTH=206, CELL=68 };
+    int vertical=s->h>s->w;
+    int z=s->w<400 && s->h<348?1:2;
+    int height=21+8*z;
+    int x=vertical?(s->w-WIDTH)/2:s->w-WIDTH-12;
+    int y=vertical?clockBottom+8:(s->w<400?43:12);
+    Color edge=tint(0x58669d,theme), backdrop=tint(INK,theme);
+    for(int j=y;j<y+height;j++) for(int i=x;i<x+WIDTH;i++) {
+        Color *p=&s->pixels[j*s->w+i];
+        if((i==x || i==x+WIDTH-1) && (j==y || j==y+height-1)) continue;
+        *p=mix(*p,(j==y || j==y+height-1 || i==x || i==x+WIDTH-1)?edge:backdrop,218);
+    }
+    const char *names[]={"FPS","CPU","GPU"};
+    const int values[]={s->performance.fps,s->performance.cpu,s->performance.gpu};
+    for(int i=0;i<3;i++) {
+        int cx=x+1+i*CELL+CELL/2;
+        if(i) box(s,x+1+i*CELL,y+5,1,height-10,edge);
+        label(s,cx-10,y+5,1,names[i],i==0?GOLD:ICE);
+        char text[8]="--";
+        if(values[i]>=0) snprintf(text,sizeof(text),"%d%s",min2(values[i],i?100:9999),i?"%":"");
+        label(s,cx-((int)strlen(text)*7-2)*z/2,y+16,z,text,values[i]>=0?CREAM:0xb4baca);
     }
 }
 void render(Scene *s,const struct tm *local,double now) {
@@ -513,8 +542,9 @@ void render(Scene *s,const struct tm *local,double now) {
     night(s,t,effect.sky<=CLEAR && theme!=SUNSET);
     if(s->h==240) railway(s,t,now);
     atmosphere(s,theme,effect,t);
-    clockface(s,local,now);
+    int clockBottom=clockface(s,local,now);
     weather_display(s,c,demo,now);
+    if(s->showPerformance) performance_display(s,clockBottom,theme);
     if(s->heart>now || (s->finish>0 && now>=s->finish && now<s->finish+30)) {
         double a=s->heart>now?2-(s->heart-now):fmod(now-s->finish,2);
         int x=s->catX-8+(int)(3*sin(a*4)),y=s->catY-45-(int)(14*a);

@@ -7,12 +7,15 @@
 enum { SHORT_EDGE = 240, LONG_EDGE = 1536, FOCUS_SECONDS = 25 * 60 };
 enum Theme { BLUE, SUNSET, AURORA, BLOSSOM, AUTOMATIC, THEME_COUNT };
 extern const char *const theme_names[THEME_COUNT];
+typedef struct { int fps, cpu, gpu; } Performance;  // -1 means no valid sample.
 typedef struct {
     int w, h, seconds, still, dim;
     double heart, arrival, finish;
     enum Theme theme;
     Weather weather;
     int effectsOff;
+    int showPerformance;
+    Performance performance;
     enum SkyKind preview;
     double previewUntil;
     int catX, catY;

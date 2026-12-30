@@ -5,7 +5,7 @@
 #include <windowsx.h>
 #include <winhttp.h>
 #include <stdio.h>
-#include "umi.h"
+#include "perf_win.h"
 
 static const WCHAR title[]=L"星海小站 · Umi Clock", cls[]=L"UmiClock_Window_v1";
 static const WCHAR prefs[]=L"Software\\UmiClock";
@@ -17,7 +17,8 @@ static RECT start;
 static ULONGLONG startTime;
 static WCHAR selected[CCHDEVICENAME];
 enum { FULL=1,FOCUS,SECONDS,ANIMATION,BRIGHT,DUSK,NIGHT,MINIMIZE,QUIT,
-       CITY,REFRESH,OFF,EFFECTS,THEMES=20,PREVIEWS=30,DISPLAY=100,WEATHER_DONE=WM_APP+1 };
+       CITY,REFRESH,OFF,EFFECTS,PERFORMANCE,THEMES=20,PREVIEWS=30,DISPLAY=100,
+       WEATHER_DONE=WM_APP+1 };
 
 static double seconds(void) { return (GetTickCount64()-startTime)/1000.; }
 static void wide(const char *str,WCHAR *dest,int size) {
@@ -104,13 +105,15 @@ static void load(void) {
     scene.dim=(options&8)?155:(options&4)?76:0;
     scene.theme=((options>>4)&7)%THEME_COUNT;
     scene.effectsOff=!!(options&128);
+    scene.showPerformance=!!(options&256);
+    scene.performance=(Performance){-1,-1,-1};
     WCHAR city[PLACE_SIZE]={0};
     if(RegGetValueW(HKEY_CURRENT_USER,prefs,L"WeatherCity",RRF_RT_REG_SZ,NULL,city,
                     &(DWORD){sizeof(city)})==ERROR_SUCCESS) change_city(city);
 }
 static void save(void) {
     DWORD options=scene.seconds|scene.still*2|(scene.dim==155?8:scene.dim?4:0);
-    options|=(scene.theme<<4)|(scene.effectsOff<<7);
+    options|=(scene.theme<<4)|(scene.effectsOff<<7)|(scene.showPerformance<<8);
     WCHAR city[PLACE_SIZE];
     wide(scene.weather.location.place,city,PLACE_SIZE);
     RegSetKeyValueW(HKEY_CURRENT_USER,prefs,L"WeatherCity",REG_SZ,city,(lstrlenW(city)+1)*sizeof(WCHAR));
@@ -164,6 +167,11 @@ static void command(HWND win,int id) {
         case FOCUS: focus(&scene,seconds()); break;
         case SECONDS: scene.seconds^=1; break;
         case ANIMATION: scene.still^=1; break;
+        case PERFORMANCE:
+            scene.showPerformance^=1;
+            scene.performance=(Performance){-1,-1,-1};
+            performance_set(win,scene.showPerformance);
+            break;
         case CITY:
             DialogBoxParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(201),win,city_dialog,0);
             break;
@@ -239,6 +247,7 @@ static void menu(HWND win,POINT p) {
     scene_menus(m);
     AppendMenuW(m,0,FOCUS,scene.finish>seconds()?L"取消专注\t空格":L"专注 25 分钟\t空格");
     AppendMenuW(m,scene.seconds?MF_CHECKED:0,SECONDS,L"显示秒数");
+    AppendMenuW(m,scene.showPerformance?MF_CHECKED:0,PERFORMANCE,L"性能监控（FPS / CPU / GPU）");
     AppendMenuW(m,!scene.still?MF_CHECKED:0,ANIMATION,L"场景动画");
     AppendMenuW(m,MF_POPUP,(UINT_PTR)light,L"画面亮度");
     AppendMenuW(m,MF_SEPARATOR,0,NULL);
@@ -272,6 +281,10 @@ static LRESULT CALLBACK events(HWND win,UINT msg,WPARAM key,LPARAM pos) {
     switch(msg) {
         case WM_PAINT: paint(win); return 0;
         case WM_ERASEBKGND: return 1;
+        case PERFORMANCE_DONE:
+            if(scene.showPerformance && performance_read(key,pos,&scene.performance) && !IsIconic(win))
+                InvalidateRect(win,NULL,FALSE);
+            return 0;
         case WEATHER_DONE: {
             Request *request=(Request *)pos;
             weather_accept(&scene.weather,seconds(),&request->job);
@@ -323,7 +336,7 @@ static LRESULT CALLBACK events(HWND win,UINT msg,WPARAM key,LPARAM pos) {
             if(key==VK_F11 || key==VK_RETURN) command(win,FULL);
             if(key==VK_SPACE) command(win,FOCUS);
             return 0;
-        case WM_DESTROY: PostQuitMessage(0); return 0;
+        case WM_DESTROY: performance_set(win,0); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(win,msg,key,pos);
 }
@@ -347,6 +360,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE prev,LPSTR cmd,int show) {
     place(win,next>=0,next);
     ShowWindow(win,SW_SHOW);
     UpdateWindow(win);
+    performance_set(win,scene.showPerformance);
     SetTimer(win,1,66,NULL);
     MSG msg;
     while(GetMessageW(&msg,NULL,0,0)>0) {
